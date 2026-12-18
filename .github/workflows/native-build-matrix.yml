@@ -194,9 +194,12 @@ jobs:
             <key>LSMinimumSystemVersion</key><string>11.0</string>
           </dict>
           </plist>
-          ln -s /Applications dist/Applications
-          hdiutil create -volname "Nexus Desktop" -srcfolder dist -ov -format UDZO "dist/nexus-desktop-$VERSION-$PLATFORM.dmg"
-          rm dist/Applications
+          DMGSTAGE="$PWD/dmg-stage"
+          mkdir -p "$DMGSTAGE"
+          cp -R "$APP" "$DMGSTAGE/"
+          ln -s /Applications "$DMGSTAGE/Applications"
+          hdiutil create -volname "Nexus Desktop" -srcfolder "$DMGSTAGE" -ov -format UDZO "dist/nexus-desktop-$VERSION-$PLATFORM.dmg"
+          rm -rf "$DMGSTAGE"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
