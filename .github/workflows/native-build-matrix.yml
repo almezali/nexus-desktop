@@ -247,9 +247,7 @@ jobs:
           BIN="$GITHUB_WORKSPACE/target/release/nexus-desktop"
           OUT="$GITHUB_WORKSPACE/dist"
           APP="$OUT/Nexus Desktop.app"
-          DMGSTAGE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/nexus-dmg-stage"
-          export DMGSTAGE
-          mkdir -p "$OUT" "$APP/Contents/MacOS" "$DMGSTAGE"
+          mkdir -p "$OUT" "$APP/Contents/MacOS" "$RUNNER_TEMP/nexus-dmg-stage"
           install -m 0755 "$BIN" "$APP/Contents/MacOS/nexus-desktop"
 
           cat > "$APP/Contents/Info.plist" <<PLIST
@@ -273,10 +271,9 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/nexus-desktop-$VERSION-$PLATFORM.zip"
 
           # Drag-and-drop installer image
-          # DMGSTAGE is initialized at the start of this same shell step.
-          ditto "$APP" "$DMGSTAGE/Nexus Desktop.app"
-          ln -s /Applications "$DMGSTAGE/Applications"
-          hdiutil create -volname "Nexus Desktop" -srcfolder "$DMGSTAGE" -ov -format UDZO "$OUT/nexus-desktop-$VERSION-$PLATFORM.dmg"
+          ditto "$APP" "$RUNNER_TEMP/nexus-dmg-stage/Nexus Desktop.app"
+          ln -s /Applications "$RUNNER_TEMP/nexus-dmg-stage/Applications"
+          hdiutil create -volname "Nexus Desktop" -srcfolder "$RUNNER_TEMP/nexus-dmg-stage" -ov -format UDZO "$OUT/nexus-desktop-$VERSION-$PLATFORM.dmg"
           hdiutil verify "$OUT/nexus-desktop-$VERSION-$PLATFORM.dmg"
           (cd "$OUT" && shasum -a 256 "nexus-desktop-$VERSION-$PLATFORM.zip" "nexus-desktop-$VERSION-$PLATFORM.dmg" > "SHA256SUMS-$PLATFORM.txt")
 
