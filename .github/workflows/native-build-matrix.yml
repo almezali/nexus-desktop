@@ -11,19 +11,29 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.platform }}
+    name: Build and package ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: linux-x86_64
             os: ubuntu-24.04
+            arch: x86_64
+            deb_arch: amd64
+            rpm_arch: x86_64
+            pkg_arch: x86_64
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
+            arch: aarch64
+            deb_arch: arm64
+            rpm_arch: aarch64
+            pkg_arch: aarch64
           - platform: macos-x86_64
             os: macos-15-intel
+            arch: x86_64
           - platform: macos-aarch64
             os: macos-15
+            arch: aarch64
 
     runs-on: ${{ matrix.os }}
 
@@ -31,7 +41,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Install Linux build dependencies
+      - name: Install Linux build and packaging dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -40,7 +50,11 @@ jobs:
             libx11-dev \
             libgl1-mesa-dev \
             libgtk-3-dev \
-            libxkbcommon-dev
+            libxkbcommon-dev \
+            dpkg-dev \
+            rpm \
+            zstd \
+            jq
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -49,20 +63,146 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
-      - name: Package binary
+      - name: Read package version
+        id: version
         shell: bash
         run: |
-          mkdir -p dist
-          tar -czf "dist/nexus-desktop-${{ matrix.platform }}.tar.gz" \
-            -C target/release nexus-desktop
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Upload build artifact
+      - name: Package Linux archives and native packages
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+          PKG_ARCH: ${{ matrix.pkg_arch }}
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/nexus-desktop"
+          OUT="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$OUT"
+
+          # Portable Linux archive
+          mkdir -p package/usr/bin
+          install -m755 "$BIN" package/usr/bin/nexus-desktop
+          tar -czf "$OUT/nexus-desktop-$PLATFORM.tar.gz" -C package usr
+
+          # Shared desktop entry
+          mkdir -p package/usr/share/applications
+          cat > package/usr/share/applications/nexus-desktop.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Nexus Desktop
+          Comment=Offline-first media, wiki and AI desktop hub
+          Exec=nexus-desktop
+          Terminal=false
+          Categories=AudioVideo;Utility;
+          DESKTOP
+
+          # Debian package
+          DEBROOT="$PWD/deb-root"
+          mkdir -p "$DEBROOT/DEBIAN" "$DEBROOT/usr/bin" "$DEBROOT/usr/share/applications"
+          install -m755 "$BIN" "$DEBROOT/usr/bin/nexus-desktop"
+          install -m644 package/usr/share/applications/nexus-desktop.desktop "$DEBROOT/usr/share/applications/"
+          cat > "$DEBROOT/DEBIAN/control" <<CONTROL
+          Package: nexus-desktop
+          Version: $VERSION
+          Section: utils
+          Priority: optional
+          Architecture: $DEB_ARCH
+          Maintainer: Nexus Desktop Maintainers
+          Description: Offline-first native desktop media, wiki and AI hub
+          Depends: libc6, libgcc-s1, libstdc++6, libx11-6, libgl1
+          CONTROL
+          dpkg-deb --root-owner-group --build "$DEBROOT" "$OUT/nexus-desktop-$VERSION-$DEB_ARCH.deb"
+
+          # RPM package
+          RPMTOP="$PWD/rpmbuild"
+          mkdir -p "$RPMTOP/BUILD" "$RPMTOP/BUILDROOT" "$RPMTOP/RPMS" "$RPMTOP/SOURCES" "$RPMTOP/SPECS" "$RPMTOP/SRPMS"
+          cat > "$RPMTOP/SPECS/nexus-desktop.spec" <<SPEC
+          Name:           nexus-desktop
+          Version:        $VERSION
+          Release:        1
+          Summary:        Offline-first native desktop media, wiki and AI hub
+          License:        MIT
+          BuildArch:      $RPM_ARCH
+          Requires:       glibc, libgcc, libstdc++, libX11, mesa-libGL
+          %description
+          Offline-first native desktop media, wiki and AI hub.
+          %install
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications
+          install -m 0755 $BIN %{buildroot}/usr/bin/nexus-desktop
+          install -m 0644 $PWD/package/usr/share/applications/nexus-desktop.desktop %{buildroot}/usr/share/applications/nexus-desktop.desktop
+          %files
+          /usr/bin/nexus-desktop
+          /usr/share/applications/nexus-desktop.desktop
+          SPEC
+          rpmbuild -bb "$RPMTOP/SPECS/nexus-desktop.spec" --define "_topdir $RPMTOP"
+          find "$RPMTOP/RPMS" -name '*.rpm' -exec cp {} "$OUT/nexus-desktop-$VERSION-$RPM_ARCH.rpm" \;
+
+          # Arch Linux package archive (pacman package format)
+          ARCHROOT="$PWD/arch-root"
+          mkdir -p "$ARCHROOT/usr/bin" "$ARCHROOT/usr/share/applications"
+          install -m755 "$BIN" "$ARCHROOT/usr/bin/nexus-desktop"
+          install -m644 package/usr/share/applications/nexus-desktop.desktop "$ARCHROOT/usr/share/applications/"
+          cat > "$ARCHROOT/.PKGINFO" <<PKGINFO
+          pkgname = nexus-desktop
+          pkgbase = nexus-desktop
+          pkgver = ${VERSION}-1
+          pkgdesc = Offline-first native desktop media, wiki and AI hub
+          url = https://github.com/almezali/nexus-desktop
+          builddate = $(date +%s)
+          packager = Nexus Desktop Maintainers
+          size = $(du -sb "$ARCHROOT" | cut -f1)
+          arch = $PKG_ARCH
+          license = MIT
+          depend = glibc
+          depend = gcc-libs
+          depend = libx11
+          depend = libgl
+          PKGINFO
+          tar --zstd -cf "$OUT/nexus-desktop-$VERSION-1-$PKG_ARCH.pkg.tar.zst" -C "$ARCHROOT" .
+
+      - name: Package macOS app and DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          APP="dist/Nexus Desktop.app"
+          mkdir -p "$APP/Contents/MacOS"
+          install -m755 target/release/nexus-desktop "$APP/Contents/MacOS/nexus-desktop"
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Nexus Desktop</string>
+            <key>CFBundleDisplayName</key><string>Nexus Desktop</string>
+            <key>CFBundleIdentifier</key><string>com.almezali.nexus-desktop</string>
+            <key>CFBundleVersion</key><string>$VERSION</string>
+            <key>CFBundleShortVersionString</key><string>$VERSION</string>
+            <key>CFBundleExecutable</key><string>nexus-desktop</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+          </dict>
+          </plist>
+          ln -s /Applications dist/Applications
+          hdiutil create -volname "Nexus Desktop" -srcfolder dist -ov -format UDZO "dist/nexus-desktop-$VERSION-$PLATFORM.dmg"
+          rm dist/Applications
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: nexus-desktop-${{ matrix.platform }}
-          path: dist/*.tar.gz
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
 
@@ -71,7 +211,6 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
-
     steps:
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
@@ -83,5 +222,5 @@ jobs:
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.tar.gz
+          files: dist/*
           generate_release_notes: true
