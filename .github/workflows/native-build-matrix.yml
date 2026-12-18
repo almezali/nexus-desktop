@@ -247,7 +247,9 @@ jobs:
           BIN="$GITHUB_WORKSPACE/target/release/nexus-desktop"
           OUT="$GITHUB_WORKSPACE/dist"
           APP="$OUT/Nexus Desktop.app"
-          mkdir -p "$APP/Contents/MacOS"
+          DMGSTAGE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/nexus-dmg-stage"
+          export DMGSTAGE
+          mkdir -p "$OUT" "$APP/Contents/MacOS" "$DMGSTAGE"
           install -m 0755 "$BIN" "$APP/Contents/MacOS/nexus-desktop"
 
           cat > "$APP/Contents/Info.plist" <<PLIST
@@ -271,8 +273,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/nexus-desktop-$VERSION-$PLATFORM.zip"
 
           # Drag-and-drop installer image
-          DMGSTAGE="$RUNNER_TEMP/dmg-stage"
-          mkdir -p "$DMGSTAGE"
+          # DMGSTAGE is initialized at the start of this same shell step.
           ditto "$APP" "$DMGSTAGE/Nexus Desktop.app"
           ln -s /Applications "$DMGSTAGE/Applications"
           hdiutil create -volname "Nexus Desktop" -srcfolder "$DMGSTAGE" -ov -format UDZO "$OUT/nexus-desktop-$VERSION-$PLATFORM.dmg"
